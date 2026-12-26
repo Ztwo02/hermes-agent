@@ -1120,6 +1120,7 @@ class _PreflightCtx(NamedTuple):
     drop_replay_item_ids: bool
     seen_ids: set
     persistent: bool = False
+    configuration_update_efforts: tuple[str, ...] = ()
 
 
 def _preflight_function_call(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
@@ -1257,10 +1258,25 @@ def _preflight_timing_item(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -
     return {"type": item_type, **{k: item[k] for k in _TIMING_ITEM_FIELDS[item_type] if item.get(k) is not None}}
 
 
+def _preflight_configuration_update(item: dict[str, Any], idx: int, ctx: _PreflightCtx) -> dict[str, Any]:
+    """The reasoning-only update emitted by side questions; keep it at its original input position."""
+    if not ctx.configuration_update_efforts:
+        raise ValueError(
+            f"Codex Responses input[{idx}] configuration_update requires a supported GPT-6 model "
+            "on api.openai.com in standard reasoning mode."
+        )
+    reasoning = item.get("reasoning")
+    if (set(item) != {"type", "reasoning"} or not isinstance(reasoning, dict)
+            or set(reasoning) != {"effort"} or reasoning["effort"] not in ctx.configuration_update_efforts):
+        raise ValueError(f"Codex Responses input[{idx}] has an unsupported configuration_update reasoning effort or shape.")
+    return {"type": "configuration_update", "reasoning": {"effort": reasoning["effort"]}}
+
+
 _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {
     **dict.fromkeys(_TIMING_ITEM_TYPES, _preflight_timing_item),
     "function_call": _preflight_function_call, "function_call_output": _preflight_function_call_output,
     "reasoning": _preflight_encrypted, "compaction": _preflight_encrypted, "message": _preflight_message,
+    "configuration_update": _preflight_configuration_update,
     **dict.fromkeys(
         ("video_metadata_call", "video_read_call", "video_metadata_call_output", "video_read_call_output"),
         _preflight_video_item,
@@ -1270,12 +1286,13 @@ _PREFLIGHT_ITEM_HANDLERS: dict[str, Callable[..., Optional[dict[str, Any]]]] = {
 
 def _preflight_codex_input_items(
     raw_items: Any, *, drop_replay_item_ids: bool = False, sanitize_harmony_tokens: bool = False,
-    persistent: bool = False,
+    persistent: bool = False, configuration_update_efforts: tuple[str, ...] = (),
 ) -> list[dict[str, Any]]:
     if not isinstance(raw_items, list):
         raise ValueError("Codex Responses input must be a list of input items.")
     sanitize_text = _neutralize_harmony_tokens if sanitize_harmony_tokens else (lambda text: text)
-    ctx = _PreflightCtx(sanitize_text, sanitize_harmony_tokens, drop_replay_item_ids, set(), persistent)
+    ctx = _PreflightCtx(sanitize_text, sanitize_harmony_tokens, drop_replay_item_ids, set(), persistent,
+                        configuration_update_efforts)
     normalized: list[dict[str, Any]] = []
     for idx, item in enumerate(raw_items):
         if not isinstance(item, dict):
@@ -1407,7 +1424,7 @@ def extract_developer_prompt(items: Any) -> Optional[str]:
 
 def _preflight_codex_api_kwargs(
     api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,
-    sanitize_harmony_tokens: bool = False,
+    sanitize_harmony_tokens: bool = False, allow_configuration_updates: bool = False,
 ) -> dict[str, Any]:
     if not isinstance(api_kwargs, dict):
         raise ValueError("Codex Responses request must be a dict.")
@@ -1422,15 +1439,25 @@ def _preflight_codex_api_kwargs(
     model = api_kwargs.get("model")
     if not _nonblank(model):
         raise ValueError("Codex Responses request 'model' must be a non-empty string.")
-    from agent.reasoning_effort import is_gpt63_astra_model
+    from agent.reasoning_effort import codex_supported_efforts, is_gpt63_astra_model
     # Timing items survive only on a Persistent request that also declares the hosted clock (Astra-only).
     persistent = (
         is_persistent_reasoning_request(api_kwargs) and is_gpt63_astra_model(model)
         and any(isinstance(t, dict) and t.get("type") == "clock" for t in _as_list(api_kwargs.get("tools")))
     )
+    # Only the direct API's existing GPT-6 reasoning update route is supported.
+    reasoning = api_kwargs.get("reasoning")
+    configuration_update_efforts = (
+        codex_supported_efforts(model)
+        if allow_configuration_updates and not sanitize_harmony_tokens
+        and openai_reasoning_family(model) == "gpt-6"
+        and not is_persistent_reasoning_request(api_kwargs)
+        and (not isinstance(reasoning, dict) or reasoning.get("mode") in (None, "standard"))
+        else ()
+    )
     input_items = _preflight_codex_input_items(
         raw_input, drop_replay_item_ids=drop_replay_item_ids, sanitize_harmony_tokens=sanitize_harmony_tokens,
-        persistent=persistent,
+        persistent=persistent, configuration_update_efforts=configuration_update_efforts,
     )
     normalized: dict[str, Any] = {"model": model.strip()}
     raw_instructions = _str_or_empty(api_kwargs.get("instructions")).strip()

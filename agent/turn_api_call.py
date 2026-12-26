@@ -114,7 +114,7 @@ def perform_api_call(
 
             next_api_kwargs = agent._get_transport().preflight_kwargs(
                 next_api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
-                sanitize_harmony_tokens=agent._is_codex_backend(),
+                sanitize_harmony_tokens=agent._is_codex_backend(), base_url=agent.base_url,
             )
         _observe_sent_request(agent, next_api_kwargs, untouched=untouched)
         if _use_streaming:

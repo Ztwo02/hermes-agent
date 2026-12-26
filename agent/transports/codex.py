@@ -1173,18 +1173,20 @@ class ResponsesApiTransport(ProviderTransport):
 
     def preflight_kwargs(
         self, api_kwargs: Any, *, allow_stream: bool = False, drop_replay_item_ids: bool = False,
-        sanitize_harmony_tokens: bool = False,
+        sanitize_harmony_tokens: bool = False, base_url: str | None = None,
     ) -> dict:
         """Validate and sanitize Codex API kwargs before the call.
 
         ``drop_replay_item_ids`` mirrors the endpoint quirk (``not responses_endpoint_quirks(url).replay_item_ids``).
         ``sanitize_harmony_tokens`` is for the ChatGPT Codex backend only (rejects literal Harmony tokens).
+        ``base_url`` identifies the direct API for reasoning configuration updates.
         """
         from agent.codex_responses_adapter import _preflight_codex_api_kwargs
 
         normalized = _preflight_codex_api_kwargs(
             api_kwargs, allow_stream=allow_stream, drop_replay_item_ids=drop_replay_item_ids,
             sanitize_harmony_tokens=sanitize_harmony_tokens,
+            allow_configuration_updates=_is_openai_api_origin(base_url),
         )
         _bound_prompt_cache_key_field(normalized)
         _bound_prompt_cache_key_field(normalized.get("extra_body"))

@@ -166,7 +166,7 @@ def build_request_payload(
 
         api_kwargs = agent._get_transport().preflight_kwargs(
             api_kwargs, allow_stream=False, drop_replay_item_ids=drops_replay_item_ids(agent.base_url),
-            sanitize_harmony_tokens=agent._is_codex_backend(),
+            sanitize_harmony_tokens=agent._is_codex_backend(), base_url=agent.base_url,
         )
     # OpenRouter caching replays identical responses, even empty ones; an empty-response
     # retry must bypass the cache.
